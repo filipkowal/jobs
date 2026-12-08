@@ -35,6 +35,14 @@ test("Can unpin jobs from Application Basket", async ({
 
 test("Can apply to jobs", async ({ applicationBasket }) => {
   const { basket, page } = applicationBasket;
+
+  // Mock the POST request to the API, so the test never sends a real application
+  let applied = false;
+  await page.route("**/en/apply", (route) => {
+    applied = true;
+    route.fulfill({ status: 200, body: JSON.stringify({}) });
+  });
+
   await basket.getByRole("button", { name: /apply for 2 jobs/i }).click();
 
   expect(page.getByRole("heading", { name: /about you/i })).toBeVisible();
@@ -62,4 +70,5 @@ test("Can apply to jobs", async ({ applicationBasket }) => {
       /thank you very much for contacting us\. we will get back to you within 2 working days!/i
     )
   ).toBeVisible();
+  expect(applied).toBe(true);
 });
