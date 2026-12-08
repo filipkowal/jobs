@@ -101,15 +101,25 @@ guard_rails() {
   ' "$PWD/$OUT/base-package.json"
 }
 
-# `next dev` rewrites its block in AGENTS.md (or CLAUDE.md) when an AI agent runs it, as a
-# session does when it runs the end-to-end tests after a Next.js upgrade. Those files are
-# protected, so put them back instead of failing the run, and note it for people.
-restore_agent_files() { # $1: step name
-  local changed
-  changed=$(git diff --name-only "origin/$BASE_BRANCH" -- AGENTS.md CLAUDE.md)
-  [ -n "$changed" ] || return 0
-  git checkout -q "origin/$BASE_BRANCH" -- AGENTS.md CLAUDE.md
-  echo "- Step $1 changed $(echo "$changed" | tr '\n' ' ')(probably \`next dev\`); restored to \`$BASE_BRANCH\`'s version. If the new Next.js version changed its agent rules, update the file by hand." >> "$OUT/agent-files.md"
+# Since Next.js 16.5, every `next dev` start rewrites its block in AGENTS.md (creating the
+# file if needed) while the file differs from what the installed version wants. Both the
+# sessions' and run_checks's end-to-end runs start `next dev`. These files are protected,
+# so put them back instead of failing the run, and note it for people.
+restore_agent_files() { # $1: who changed them, for the note
+  local file note changed=()
+  for file in AGENTS.md CLAUDE.md; do
+    if git cat-file -e "origin/$BASE_BRANCH:$file" 2>/dev/null; then
+      git diff --quiet "origin/$BASE_BRANCH" -- "$file" && continue
+      git checkout -q "origin/$BASE_BRANCH" -- "$file"
+    else
+      [ -e "$file" ] || continue
+      rm -f -- "$file"
+    fi
+    changed+=("$file")
+  done
+  [ "${#changed[@]}" -gt 0 ] || return 0
+  note="- $1 changed ${changed[*]} (probably \`next dev\`); restored to \`$BASE_BRANCH\`'s version. If the new Next.js version changed its agent rules, update the file by hand."
+  grep -qxF -- "$note" "$OUT/agent-files.md" 2>/dev/null || echo "$note" >> "$OUT/agent-files.md"
 }
 
 run_checks() { # $1: name. Full output goes to .upgrade/checks-<name>.log
@@ -123,6 +133,9 @@ run_checks() { # $1: name. Full output goes to .upgrade/checks-<name>.log
     npm run test:e2e
   ) 2>&1 | tee "$OUT/checks-$1.log"
   local status=${PIPESTATUS[0]}
+  # The end-to-end run's `next dev` may have rewritten AGENTS.md: that's the checks' doing,
+  # so put it back before the guard rails run again and blame the step.
+  restore_agent_files "The checks' own end-to-end run"
   echo "::endgroup::"
   [ "$status" -eq 0 ] && echo "passed" > "$OUT/checks-$1.status" || echo "failed" > "$OUT/checks-$1.status"
   return "$status"
@@ -265,7 +278,7 @@ run_checks baseline || finish baseline_red
 
 claude upgrade "$OUT/prompt-upgrade.md" 75m "${CLAUDE_BUDGET_UPGRADE_USD:-25}" edit
 upgrade_status=$?
-restore_agent_files 1
+restore_agent_files "Step 1"
 if [ -z "$(changed_files)" ]; then
   [ "$upgrade_status" -eq 0 ] || fail "Step 1 (upgrade) failed before changing anything: $(head -c 300 "$OUT/claude-upgrade.result.md")"
   finish no_changes
@@ -297,7 +310,7 @@ write_flags
 } > "$OUT/prompt-review.md"
 
 claude review "$OUT/prompt-review.md" 45m "${CLAUDE_BUDGET_REVIEW_USD:-15}" edit
-restore_agent_files 2
+restore_agent_files "Step 2"
 commit "Review and improve the dependency upgrade ($month)"
 
 run_checks review
