@@ -12,9 +12,13 @@ function getLocale(request: NextRequest): string {
   const negotiatorHeaders: Record<string, string> = {};
   request.headers.forEach((value, key) => (negotiatorHeaders[key] = value));
 
+  // Swiss German (gsw) visitors are German speakers, but the matcher doesn't treat `gsw`
+  // as close to `de`, so it would pick a later English or French entry instead.
   const expectedLanguages = new Negotiator({
     headers: negotiatorHeaders,
-  }).languages();
+  })
+    .languages()
+    .map((language) => (/^gsw(-|$)/i.test(language) ? "de-CH" : language));
   const availableLocales: string[] = [...i18n.locales];
 
   try {
