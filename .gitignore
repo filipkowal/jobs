@@ -10,6 +10,12 @@
 
 # testing
 /coverage
+/test-results/
+/playwright-report/
+/blob-report/
+
+# monthly upgrade workflow: reports and logs, uploaded as a run artifact instead
+/.upgrade/
 
 # next.js
 /.next/

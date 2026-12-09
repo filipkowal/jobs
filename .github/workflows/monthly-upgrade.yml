@@ -1,0 +1,95 @@
+# Monthly dependency upgrade. Three Claude Code sessions, each with a fresh context:
+#   1. upgrade, 2. review and improve, 3. final check (read-only).
+# Scripted checks run after steps 1 and 2. The result is pushed to `testing` only if the
+# checks pass and step 3 approves; `main` is never touched. Every run opens an issue
+# assigned to the repository owner. See .github/scripts/monthly-upgrade.sh.
+#
+# The schedule and the Run button come from this file on `main`; the run itself works on
+# `testing` (and uses the scripts and prompts from `testing`).
+#
+# Credentials, as a repository secret (Settings → Secrets and variables → Actions):
+# ANTHROPIC_API_KEY, or CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token` to use a Claude
+# subscription instead. If both are set, the API key is used.
+name: Monthly dependency upgrade
+
+on:
+  schedule:
+    # 05:17 UTC on the 1st of each month (GitHub delays runs scheduled on the full hour).
+    - cron: "17 5 1 * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: do everything except pushing and opening the issue"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: monthly-upgrade
+  cancel-in-progress: false
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    env:
+      BASE_BRANCH: testing
+      PREVIEW_URL: https://jobs-git-testing-filipkowals-projects.vercel.app/
+      # Pinned so a CLI release can't change the sessions' behaviour unnoticed. Bump on purpose.
+      CLAUDE_CODE_VERSION: "2.1.337"
+      CLAUDE_MODEL: claude-opus-5-5
+      # Caps on Claude's estimated spend per session (with an API key, that's what you pay).
+      CLAUDE_BUDGET_UPGRADE_USD: "25"
+      CLAUDE_BUDGET_REVIEW_USD: "15"
+      CLAUDE_BUDGET_CHECK_USD: "10"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BASE_BRANCH }}
+          fetch-depth: 0
+          # Keep the token out of .git/config, where a Claude session could use it to push.
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Create the upgrade branch
+        run: git switch -c "bot/deps-$(date -u +%Y-%m-%d)-run${GITHUB_RUN_NUMBER}"
+
+      - name: Install dependencies and the Playwright browser
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Upgrade, review and check
+        timeout-minutes: 170
+        run: bash .github/scripts/monthly-upgrade.sh
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+      - name: Push and open the issue
+        if: always()
+        run: bash .github/scripts/publish-upgrade.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          ISSUE_ASSIGNEE: ${{ github.repository_owner }}
+
+      - name: Upload reports and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: upgrade-run${{ github.run_number }}
+          path: |
+            .upgrade/
+            playwright-report/
+            test-results/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
